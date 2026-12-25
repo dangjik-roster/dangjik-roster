@@ -317,6 +317,15 @@ const KEY='dutyRoster17_v1',THEME_KEY='dutyRoster17_theme';
 const DOW=['일','월','화','수','목','금','토'];
 const TN={wd:'평일',d:'주간',n:'야간'};
 const TL={wd:'평일 근무순번{월~금}',d:'주말(주간) 근무순번{토~일}',n:'주말(야간) 근무순번{토~일}'};
+/* 2027-02-01부터: 주말 야간 순번을 없애고 주말 근무 순번 한 사람이 주·야를 모두 섬. 그 전 날짜는 예전 방식(주간·야간 따로) 그대로 계산 */
+const ONE_FROM='2027-02-01',TL1='주말 근무 순번{토~일}';
+function isOne(d){return !!d&&d>=ONE_FROM&&!(S.fixed[d]&&S.fixed[d].n)}// 예전 방식으로 이미 확정된 날은 그대로 둠
+const slotT=(d,t)=>t==='n'&&isOne(d)?'d':t;// 주·야가 한 근무인 날은 어느 칸을 눌러도 같은 근무
+const tn=(d,t)=>t!=='wd'&&isOne(d)?'주·야':TN[t];
+const dutyTs=(d,o)=>['wd','d','n'].filter(t=>o[t]&&!(t==='n'&&isOne(d)));// 근무 '건' 단위(주·야 한 사람 = 한 건)
+const rotTs=()=>S.anchor.date<ONE_FROM?['wd','d','n']:['wd','d'];
+function awayAll(n,mon){const p=S.people[n];return !!p&&monthDays(mon).every(d=>(p.out&&d>=p.out)||inPeriod(p,d))}// 그 달 내내 공제·제외
+function rotView(mon){const one=mon+'-01'>=ONE_FROM;return (one?['wd','d']:['wd','d','n']).map(t=>({lab:one&&t==='d'?TL1:TL[t],L:S.rot[t].filter(n=>!awayAll(n,mon))}))}
 const $=s=>document.querySelector(s);
 const pad=n=>String(n).padStart(2,'0');
 const ds=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
@@ -382,7 +391,7 @@ function applyPreset(){if((S.presetVer||0)>=PRESET_VER)return;for(const d in PRE
 function isOff(s){const w=dow(s);return w===0||w===6||has(S.holidays,s)}
 function ndLast(q){return q.endDuty&&q.to>q.from?addD(q.to,-1):q.to}
 function ndOf(d){return (S.noDuty||[]).find(q=>d>=q.from&&d<=ndLast(q))}
-function slotsOf(s){return isOff(s)?['d','n']:['wd']}
+function slotsOf(s){return isOff(s)?(isOne(s)?['d']:['d','n']):['wd']}
 function inPeriod(p,d){return p.periods.find(q=>d>=q.from&&(!q.to||d<=q.to))}
 function eligible(name,d,t){const p=S.people[name];if(!p)return false;
  if(p.start&&p.start[t]&&d<=p.start[t])return false;
@@ -411,13 +420,14 @@ function chainsFor(dates){
  for(const d of dates){
   if(d<S.anchor.date){out[d]=S.fixed[d]?JSON.parse(JSON.stringify(S.fixed[d])):null}
   else{const r=G.res[d]||{},o={};for(const t in r)if(t==='_nd')o._nd=r._nd;else o[t]=[r[t]||'(없음)',...(S.swaps[G.keyAt[d+'|'+t]]||[])];out[d]=o}
+  const q=out[d];if(q&&q.d&&!q.n&&isOne(d))q.n=[...q.d];
  }
  return out;
 }
 function finalOf(d,t){const c=chainsFor([d])[d];const ch=c&&c[t];return ch?ch[ch.length-1]:null}
 function swapDates(){const G=genFull(),o={};for(const k in S.swaps)o[k]=G.dateOf[k]||null;return o}
 function mutate(fn){const b=swapDates();if(fn()===false)return false;const a=swapDates();
- const moved=Object.keys(b).filter(k=>k in a&&a[k]!==b[k]&&S.swaps[k]).map(k=>{const[t,p]=k.split('|');const arr=S.swaps[k];return a[k]?`${TN[t]} ${p} 차례 → ${arr[arr.length-1]} : ${b[k]?fmt(b[k]):'-'}에서 ${fmt(a[k])}로 이동`:`${TN[t]} ${p} 차례 → ${arr[arr.length-1]} : 해당 근무를 찾을 수 없어요 (교대 이력 확인)`});
+ const moved=Object.keys(b).filter(k=>k in a&&a[k]!==b[k]&&S.swaps[k]).map(k=>{const[t,p]=k.split('|');const arr=S.swaps[k];return a[k]?`${tn(a[k],t)} ${p} 차례 → ${arr[arr.length-1]} : ${b[k]?fmt(b[k]):'-'}에서 ${fmt(a[k])}로 이동`:`${tn(b[k],t)} ${p} 차례 → ${arr[arr.length-1]} : 해당 근무를 찾을 수 없어요 (교대 이력 확인)`});
  save();if(moved.length)setTimeout(()=>note('ℹ 순번이 밀리면서 교대(→)도 사람을 따라 같이 옮겨졌어요.\n\n'+moved.join('\n')),50);return true}
 /* 확정·확정취소처럼 기준일이 바뀔 때 교대 키를 다시 맞춤 */
 function rekey(change){const R=genFull().dateOf;const kept=S.swaps;change();const G=genFull();const ns={};
@@ -437,7 +447,7 @@ function nameCls(n){const p=S.people[n];if(!p)return'';const ms=month+'-01',me=m
 function statusTag(n){const c=nameCls(n);return c==='c-out'?'<span class="tag out">제외</span>':c==='c-ex'?'<span class="tag ex">공제·파견</span>':c==='c-new'?'<span class="tag new">신규</span>':'<span class="tag ok">근무</span>'}
 
 /* ---------- 교대 / 대근 / 취소 ---------- */
-function slotRef(d,t){return d<S.anchor.date?{d,t,k:null}:{d,t,k:keyOf(d,t)}}
+function slotRef(d,t){t=slotT(d,t);return d<S.anchor.date?{d,t,k:null}:{d,t,k:keyOf(d,t)}}
 function refArr(x){if(x.k)return{arr:S.swaps[x.k]||[],min:0};const f=S.fixed[x.d];return{arr:(f&&f[x.t])||[],min:1}}
 function pushTo(x,name){if(x.k)(S.swaps[x.k]=S.swaps[x.k]||[]).push(name);else{const f=S.fixed[x.d]=S.fixed[x.d]||{};(f[x.t]=f[x.t]||['(없음)']).push(name)}}
 function topRef(x){const r=refArr(x);return r.arr.length>r.min?r.arr[r.arr.length-1]:null}
@@ -446,8 +456,9 @@ function topOf(d,t){return topRef(slotRef(d,t))}
 function sides(e){return e.b?[e.a,e.b]:[e.a]}
 function curD(x,G){return x.k?((G||genFull()).dateOf[x.k]||null):x.d}
 function sd(x,G){const d=curD(x,G);return d?fmt(d):'<span style="color:var(--red)">근무 없음</span>'}
-function logText(e,G){return e.type==='swap'?`${sd(e.a,G)} ${TN[e.a.t]} <b>${esc(e.a.from)}</b> ⇄ ${sd(e.b,G)} ${TN[e.b.t]} <b>${esc(e.b.from)}</b>`:`${sd(e.a,G)} ${TN[e.a.t]} <b>${esc(e.a.from)}</b> → <b>${esc(e.a.to)}</b> 대근`}
-function logPlain(e){const G=genFull(),f=x=>{const d=curD(x,G);return d?fmt(d):'(근무 없음)'};return e.type==='swap'?`${f(e.a)} ${TN[e.a.t]} ${e.a.from} ⇄ ${f(e.b)} ${TN[e.b.t]} ${e.b.from}`:`${f(e.a)} ${TN[e.a.t]} ${e.a.from} → ${e.a.to} 대근`}
+const xt=(x,G)=>tn(curD(x,G),x.t);
+function logText(e,G){return e.type==='swap'?`${sd(e.a,G)} ${xt(e.a,G)} <b>${esc(e.a.from)}</b> ⇄ ${sd(e.b,G)} ${xt(e.b,G)} <b>${esc(e.b.from)}</b>`:`${sd(e.a,G)} ${xt(e.a,G)} <b>${esc(e.a.from)}</b> → <b>${esc(e.a.to)}</b> 대근`}
+function logPlain(e){const G=genFull(),f=x=>{const d=curD(x,G);return d?fmt(d):'(근무 없음)'};return e.type==='swap'?`${f(e.a)} ${xt(e.a,G)} ${e.a.from} ⇄ ${f(e.b)} ${xt(e.b,G)} ${e.b.from}`:`${f(e.a)} ${xt(e.a,G)} ${e.a.from} → ${e.a.to} 대근`}
 /* 비고 아래 공제 안내 — [인원·공제·파견]에 넣은 기간 중 이 달과 겹치는 것만 자동으로 적음 */
 function josaRo(w){const c=(w||'').trim().slice(-1).charCodeAt(0)-0xAC00;if(c<0||c>11171)return'로';const j=c%28;return j===0||j===8?'로':'으로'}
 function dedLines(mon){const a=mon+'-01',z=addD(shiftMonth(mon,1)+'-01',-1),md=d=>{const[,m,dd]=d.split('-');return `${+m}월 ${+dd}일`};const g=new Map();
@@ -456,7 +467,7 @@ function dedLines(mon){const a=mon+'-01',z=addD(shiftMonth(mon,1)+'-01',-1),md=d
 function notesFor(mon){return [S.notes||'',...dedLines(mon)].filter(x=>x.trim()).join('\n')}
 /* 근무교대 공지 문구 (단톡방 붙여넣기용) — 예: 12.1 하사 홍길동 <-> 12.8 하사 김철수 근무교대입니다. */
 function rkName(n){const p=S.people[n],r=p&&p.rank;return r?r+' '+n:n}
-function msgD(x,G){const d=curD(x,G);if(!d)return'?';const[,m,dd]=d.split('-');return +m+'.'+(+dd)+(x.t==='d'?'(주간)':x.t==='n'?'(야간)':'')}
+function msgD(x,G){const d=curD(x,G);if(!d)return'?';const[,m,dd]=d.split('-');return +m+'.'+(+dd)+(x.t==='wd'?'':`(${tn(d,x.t)})`)}
 function shareMsg(e,G){G=G||genFull();let[x,y]=[e.a,e.b];if(e.type==='swap'&&(curD(y,G)||'')<(curD(x,G)||''))[x,y]=[y,x];return e.type==='swap'?`${msgD(x,G)} ${rkName(x.from)} <-> ${msgD(y,G)} ${rkName(y.from)} 근무교대입니다.`:`${msgD(e.a,G)} ${rkName(e.a.from)} → ${rkName(e.a.to)} 대근입니다.`}
 function copyPlain(t){const fb=()=>{const a=document.createElement('textarea');a.value=t;a.setAttribute('readonly','');a.style.cssText='position:fixed;top:0;left:0;opacity:0';document.body.appendChild(a);a.select();a.setSelectionRange(0,t.length);let ok=false;try{ok=document.execCommand('copy')}catch(e){}a.remove();toast(ok?'문구를 복사했어요 — 단톡방에 붙여넣으세요':'복사가 안 돼요. 문구를 길게 눌러 직접 복사해 주세요')};
  try{if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(t).then(()=>toast('문구를 복사했어요 — 단톡방에 붙여넣으세요'),fb);return}}catch(e){}fb()}
@@ -485,10 +496,10 @@ async function doReplace(){const n=$('#bar_p').value;if(!n)return;const s=sel[0]
 function applySub(s,n){const r=slotRef(s.d,s.t);
  if(s.d>=S.anchor.date&&!r.k)return note('근무자가 없는 칸이에요.');
  const from=finalOf(s.d,s.t);pushTo(r,n);
- S.log.push({id:Date.now(),ts:Date.now(),type:'sub',a:{...r,from,to:n},b:null});sel=[];save();toast(`${fmt(s.d)} ${TN[s.t]} → ${n} 대근 지정`);rqAfterChange();shareLog(S.log[S.log.length-1].id);return true}
+ S.log.push({id:Date.now(),ts:Date.now(),type:'sub',a:{...r,from,to:n},b:null});sel=[];save();toast(`${fmt(s.d)} ${tn(s.d,s.t)} → ${n} 대근 지정`);rqAfterChange();shareLog(S.log[S.log.length-1].id);return true}
 async function undoSel(){const s=sel[0];const e=findLog(s.d,s.t);
  if(e)return await cancelLog(e.id);
- if(!await ask(`${fmt(s.d)} ${TN[s.t]}의 마지막 변경(종이표에서 옮겨온 기록)을 지울까요?\n상대 근무가 있으면 그쪽도 따로 지워주세요.`))return;
+ if(!await ask(`${fmt(s.d)} ${tn(s.d,s.t)}의 마지막 변경(종이표에서 옮겨온 기록)을 지울까요?\n상대 근무가 있으면 그쪽도 따로 지워주세요.`))return;
  popRef(slotRef(s.d,s.t));sel=[];save();toast('마지막 변경 삭제')}
 
 /* ---------- 화면 공통 ---------- */
@@ -507,7 +518,7 @@ const IC={
 };
 const ico=k=>`<svg class="i" viewBox="0 0 24 24">${IC[k]}</svg>`;
 const NAV=[['근무',[['cal','근무표'],['me','내 근무'],['log','교대 이력'],['req','교대 건의함']]],['관리',[['rot','순번 관리'],['ppl','인원·공제·파견'],['new','전입자 추가'],['hol','휴일'],['nd','훈련(근무 없음)']]],['기타',[['close','월 마감(확정)'],['stat','통계·경고'],['set','설정·백업']]]];
-const TITLE={req:['교대 건의함','인원이 올린 교대·대근 건의예요. 관리자가 [승인]하면 근무표에 바로 들어가요'],me:['내 근무','이름을 고르면 앞으로의 내 당직이 보여요'],cal:['근무표','이름을 누르면 체크돼요. 두 개 체크 → 교대, 한 개 체크 → 대근 지정·교대 취소'],log:['교대 이력','교대·대근을 기록 순서대로 보여줘요. [취소]를 누르면 두 근무 모두 원래대로 돌아가요'],rot:['순번 관리','평일 · 주말 주간 · 주말 야간 세 가지 순번을 따로 관리해요'],ppl:['인원·공제·파견','기간을 넣으면 그동안 순번에서 자동으로 빠지고, 끝나면 원래 자리로 복귀해요'],new:['전입자 추가','전입일만 넣으면 평일·주간·야간 첫 투입일을 자동으로 계산해요'],hol:['휴일','휴일을 넣으면 평일·주말 순번이 자동으로 다시 맞춰져요'],nd:['훈련(근무 없음)','훈련 기간엔 당직부관 근무를 비우고 순번을 그대로 밀어요. 종료일부터 다시 근무가 들어가요'],close:['월 마감(확정)','배포한 달을 고정해서 나중에 인원·순번이 바뀌어도 지난 근무가 그대로 남게 해요'],stat:['통계·경고','1인당 근무 횟수와 연속 근무 등 확인이 필요한 항목'],set:['설정·백업','작성자, 비고, 내 이름, 백업']};
+const TITLE={req:['교대 건의함','인원이 올린 교대·대근 건의예요. 관리자가 [승인]하면 근무표에 바로 들어가요'],me:['내 근무','이름을 고르면 앞으로의 내 당직이 보여요'],cal:['근무표','이름을 누르면 체크돼요. 두 개 체크 → 교대, 한 개 체크 → 대근 지정·교대 취소'],log:['교대 이력','교대·대근을 기록 순서대로 보여줘요. [취소]를 누르면 두 근무 모두 원래대로 돌아가요'],rot:['순번 관리','평일 · 주말 순번을 따로 관리해요. 2027년 2월 1일부터 주말·휴일은 한 사람이 주·야를 모두 서요'],ppl:['인원·공제·파견','기간을 넣으면 그동안 순번에서 자동으로 빠지고, 끝나면 원래 자리로 복귀해요'],new:['전입자 추가','전입일만 넣으면 평일·주말 첫 투입일을 자동으로 계산해요'],hol:['휴일','휴일을 넣으면 평일·주말 순번이 자동으로 다시 맞춰져요'],nd:['훈련(근무 없음)','훈련 기간엔 당직부관 근무를 비우고 순번을 그대로 밀어요. 종료일부터 다시 근무가 들어가요'],close:['월 마감(확정)','배포한 달을 고정해서 나중에 인원·순번이 바뀌어도 지난 근무가 그대로 남게 해요'],stat:['통계·경고','1인당 근무 횟수와 연속 근무 등 확인이 필요한 항목'],set:['설정·백업','작성자, 비고, 내 이름, 백업']};
 
 const VIEW_PAGES=['cal','me','log','req','stat'];
 let calView='grid';
@@ -547,18 +558,18 @@ function theme(){try{return localStorage.getItem(THEME_KEY)||'light'}catch(e){re
 function toggleTheme(){try{localStorage.setItem(THEME_KEY,theme()==='dark'?'light':'dark')}catch(e){}render()}
 function renderToday(){
  const tm=addD(TODAY,1),C=chainsFor([TODAY,tm]);
- const line=(d,lab)=>{const o=C[d];if(!o)return `<div class="row2"><span>${lab}</span><b>-</b></div>`;if(o._nd)return `<div class="row2"><span>${lab}</span><b>${esc(o._nd)} · 근무 없음</b></div>`;return['wd','d','n'].filter(t=>o[t]).map(t=>`<div class="row2"><span>${lab} ${TN[t]}</span><b>${esc(o[t][o[t].length-1])}</b></div>`).join('')};
+ const line=(d,lab)=>{const o=C[d];if(!o)return `<div class="row2"><span>${lab}</span><b>-</b></div>`;if(o._nd)return `<div class="row2"><span>${lab}</span><b>${esc(o._nd)} · 근무 없음</b></div>`;return dutyTs(d,o).map(t=>`<div class="row2"><span>${lab} ${tn(d,t)}</span><b>${esc(o[t][o[t].length-1])}</b></div>`).join('')};
  let me='';
  if(ME()){const days=[];for(let i=0;i<90;i++)days.push(addD(TODAY,i));const C2=chainsFor(days);let nx=null;
   for(const d of days){const o=C2[d];if(!o)continue;for(const t of ['wd','d','n'])if(o[t]&&o[t][o[t].length-1]===ME()){nx={d,t};break}if(nx)break}
-  me=`<div class="me">내 다음 근무 · ${esc(ME())}<br><b>${nx?`${fmt(nx.d)} ${TN[nx.t]}${nx.d===TODAY?' (오늘)':''}`:'90일 내 없음'}</b></div>`}
+  me=`<div class="me">내 다음 근무 · ${esc(ME())}<br><b>${nx?`${fmt(nx.d)} ${tn(nx.d,nx.t)}${nx.d===TODAY?' (오늘)':''}`:'90일 내 없음'}</b></div>`}
  else me=`<div class="me"><a href="#" onclick="goPage('me');return false" style="color:var(--accent)">내 이름 설정</a>하면 다음 근무를 알려줘요</div>`;
  $('#todayCard').innerHTML=`<h5>오늘 ${fmt(TODAY)}</h5>${line(TODAY,'오늘')}${line(tm,'내일')}${me}`;
 }
 
 /* ---------- 근무표 ---------- */
 function slotHtml(d,t,chain){
- const lab=t==='d'?'주:':t==='n'?'야:':'';const isSel=sel.some(s=>s.d===d&&s.t===t);const fin=chain[chain.length-1];
+ const lab=t==='d'?'주:':t==='n'?'야:':'';const isSel=sel.some(s=>s.d===d&&s.t===slotT(d,t));const fin=chain[chain.length-1];
  const dw=fin&&inDed(fin,d);let h=`<div class="slot${isSel?' sel':''}${ME()&&fin===ME()?' mine':''}${dw?' dedw':''}" data-d="${d}" data-t="${t}"${dw?` title="${esc(fin)} 공제 기간"`:''}>`;
  if(mode==='swap')h+=`<span class="ck">${isSel?'☑':'☐'}</span>`;
  h+=`<div class="ln${chain.length===1?' fin':''}">${lab}${esc(chain[0])}</div>`;
@@ -566,7 +577,7 @@ function slotHtml(d,t,chain){
  if(dw)h+=`<div class="ln dw">⚠ 공제 중</div>`;
  return h+'</div>';
 }
-function slotList(d,t,chain){const isSel=sel.some(s=>s.d===d&&s.t===t),fin=chain[chain.length-1];
+function slotList(d,t,chain){const isSel=sel.some(s=>s.d===d&&s.t===slotT(d,t)),fin=chain[chain.length-1];
  const dw=fin&&inDed(fin,d);return `<div class="slot lsl${isSel?' sel':''}${ME()&&fin===ME()?' mine':''}${dw?' dedw':''}" data-d="${d}" data-t="${t}">${mode==='swap'?`<span>${isSel?'☑':'☐'}</span>`:''}<span class="lt">${TN[t]}</span>${chain.length>1?`<span class="o">${esc(chain[0])}</span>→<span class="f c">${esc(fin)}</span>`:`<span class="f">${esc(fin)}</span>`}</div>`}
 function pageCalList(){const days=monthDays(month),C=chainsFor(days);
  const rows=days.map(d=>{const w=dow(d),hol=has(S.holidays,d),o=C[d];
@@ -586,7 +597,7 @@ function pageCal(){
   const o=C[d];if(!o)h+='<div class="blank">-</div>';else if(o._nd)h+=`<div class="nd"><b>${esc(o._nd)}</b><small>근무 없음</small></div>`;else['wd','d','n'].forEach(t=>{if(o[t])h+=slotHtml(d,t,o[t])});
   h+='</div></div>'});
  const tail=(7-(dow(days[0])+days.length)%7)%7;for(let i=0;i<tail;i++)h+='<div class="emp"></div>';
- const rl=['wd','d','n'].map(t=>`<div><span class="cnt">{${S.rot[t].length}명}</span>${TL[t]} : ${S.rot[t].map(n=>`<span class="${nameCls(n)}">${esc(n)}</span>`).join(', ')}</div>`).join('<hr>');
+ const rl=rotView(month).map(({lab,L})=>`<div><span class="cnt">{${L.length}명}</span>${lab} : ${L.map(n=>`<span class="${nameCls(n)}">${esc(n)}</span>`).join(', ')}</div>`).join('<hr>');
  return `<div class="sheetHint noprint" style="display:none;font-size:12.5px;color:var(--sub);margin:0 0 6px">↔ 근무표는 좌우로 밀어서 보세요</div><div class="card"><div class="sheetWrap"><div class="sheet m-${mode}" id="sheet">
   <h2>${m}월 당직 부관 근무표</h2>
   <div class="meta"><span>작성자 : ${esc(S.author)}</span><span>수정일 : ${S.edited?editedFmt(S.edited):'-'}</span><span>기존, <span class="c-ex">공제</span>, <span class="c-new">신규</span>, <span style="color:#c62828">제외</span></span></div>
@@ -596,21 +607,21 @@ function pageCal(){
 }
 document.addEventListener('click',e=>{
  if(pg!=='cal'||!e.target.closest('#cal'))return;
- if(!canEdit()){if(mode!=='ask')return;const sl=e.target.closest('.slot');if(!sl)return;const k={d:sl.dataset.d,t:sl.dataset.t};const i=sel.findIndex(s=>s.d===k.d&&s.t===k.t);if(i>=0)sel.splice(i,1);else{sel.push(k);if(sel.length>2)sel.shift()}render();return}
+ if(!canEdit()){if(mode!=='ask')return;const sl=e.target.closest('.slot');if(!sl)return;const k={d:sl.dataset.d,t:slotT(sl.dataset.d,sl.dataset.t)};const i=sel.findIndex(s=>s.d===k.d&&s.t===k.t);if(i>=0)sel.splice(i,1);else{sel.push(k);if(sel.length>2)sel.shift()}render();return}
  const db=e.target.closest('.dbar,.ld'),sl=e.target.closest('.slot');
  if(mode==='hol'){if(db)toggleHoliday(db.dataset.d);return}
  if(!sl)return;
  if(mode!=='swap'){mode='swap';sel=[]}
- const k={d:sl.dataset.d,t:sl.dataset.t};const i=sel.findIndex(s=>s.d===k.d&&s.t===k.t);
+ const k={d:sl.dataset.d,t:slotT(sl.dataset.d,sl.dataset.t)};const i=sel.findIndex(s=>s.d===k.d&&s.t===k.t);
  if(i>=0)sel.splice(i,1);else{sel.push(k);if(sel.length>2)sel.shift()}
  render();
 });
 /* 보기 전용 인원: 교대 건의 문구 만들기 (근무표는 바뀌지 않음 — 단톡방에 올리면 관리자가 반영) */
-function slotMsgD(x){const[,m,dd]=x.d.split('-');return +m+'.'+(+dd)+(x.t==='d'?'(주간)':x.t==='n'?'(야간)':'')}
+function slotMsgD(x){const[,m,dd]=x.d.split('-');return +m+'.'+(+dd)+(x.t==='wd'?'':`(${tn(x.d,x.t)})`)}
 function askBar(b){
  if(!sel.length){b.innerHTML=`<span class="k">교대 건의</span><span>내 근무와 바꿀 근무를 하나씩 체크하면 단톡방에 올릴 문구를 만들어줘요 (근무표는 바뀌지 않아요)</span><span style="flex:1"></span><button class="btn sm" onclick="setMode('view')">끝내기</button>`;return}
  const C=chainsFor([...new Set(sel.map(s=>s.d))]);const fin=s=>{const c=C[s.d]&&C[s.d][s.t];return c?c[c.length-1]:''};
- const lab=s=>`${fmt(s.d)} ${TN[s.t]} <b class="k">${esc(fin(s)||'?')}</b>`;
+ const lab=s=>`${fmt(s.d)} ${tn(s.d,s.t)} <b class="k">${esc(fin(s)||'?')}</b>`;
  if(sel.length===1){const s=sel[0],cur=fin(s);const opts=Object.keys(S.people).filter(n=>n!==cur&&!(S.people[n].out&&S.people[n].out<=s.d)).map(n=>`<option>${esc(n)}</option>`).join('');
   b.innerHTML=`<span>☑ ${lab(s)}</span><span class="hint">바꿀 근무를 하나 더 체크하세요 · 다른 달은 위 ▶로 넘어가서 체크</span><span style="color:#9AA3AE">또는 대근자</span><select id="ask_p">${opts}</select>${RQ_ON?`<button class="btn sm" onclick="reqSub()">✉ 대근 건의</button>`:''}<button class="btn sm" onclick="askSub()">대근 문구</button><span style="flex:1"></span><button class="btn sm" onclick="sel=[];render()">선택 해제</button><button class="btn sm" onclick="setMode('view')">끝내기</button>`;return}
  b.innerHTML=`<span>☑ ${lab(sel[0])} ⇄ ${lab(sel[1])}</span>${RQ_ON?`<button class="btn sm pri" onclick="reqSwap()">✉ 건의 올리기</button><button class="btn sm" onclick="askSwap()">📋 문구만 복사</button>`:`<button class="btn sm pri" onclick="askSwap()">📋 건의 문구 만들기</button>`}<span style="flex:1"></span><button class="btn sm" onclick="sel=[];render()">선택 해제</button><button class="btn sm" onclick="setMode('view')">끝내기</button>`}
@@ -629,7 +640,7 @@ function renderBar(){
  if(!sel.length){b.innerHTML=`<span class="k">교대 모드</span><span>근무 두 개를 체크하면 교대, 한 개만 체크하면 대근 지정·교대 취소</span><span style="flex:1"></span><button class="btn sm" onclick="setMode('view')">끝내기</button>`;return}
  const C=chainsFor([...new Set(sel.map(s=>s.d))]);
  const fin=s=>{const c=C[s.d]&&C[s.d][s.t];return c?c[c.length-1]:'?'};
- const lab=s=>`${fmt(s.d)} ${TN[s.t]} <b class="k">${esc(fin(s))}</b>`;
+ const lab=s=>`${fmt(s.d)} ${tn(s.d,s.t)} <b class="k">${esc(fin(s))}</b>`;
  if(sel.length===1){const s=sel[0],cur=fin(s),e=findLog(s.d,s.t),hasTop=!!topOf(s.d,s.t);
   const opts=Object.keys(S.people).filter(n=>n!==cur&&!(S.people[n].out&&S.people[n].out<=s.d)).map(n=>`<option>${esc(n)}</option>`).join('');
   b.innerHTML=`<span>☑ ${lab(s)}</span><span style="color:#9AA3AE">대근자</span><select id="bar_p">${opts}</select><button class="btn sm pri" onclick="doReplace()">대근 지정</button>${hasTop?`<button class="btn sm danger" onclick="undoSel()">↶ ${e?(e.type==='swap'?'교대 취소':'대근 취소'):'마지막 변경 삭제'}</button>`:''}<span class="hint">하나 더 체크하면 맞교대 · 다른 달은 위 ▶로 넘어가서 체크</span><span style="flex:1"></span><button class="btn sm" onclick="sel=[];render()">선택 해제</button><button class="btn sm" onclick="setMode('view')">끝내기</button>`;
@@ -639,11 +650,12 @@ function renderBar(){
 }
 
 /* ---------- 교대 이력 ---------- */
+function goneNight(e,G){return sides(e).some(x=>x.k&&x.t==='n'&&!G.dateOf[x.k]&&S.rot.n.includes(x.k.split('|')[1]))}
 function pageLog(){
  if(!S.log.length)return `<div class="card"><div class="empty-st">아직 교대 기록이 없어요.<br>근무표에서 이름 두 개를 체크해 교대해 보세요.</div></div>`;
  const G=genFull();
  const rows=[...S.log].reverse().map(e=>{const ok=sides(e).every(x=>topRef(x)===x.to);const lost=sides(e).some(x=>x.k&&!G.dateOf[x.k]);
-  return `<tr><td>${tsFmt(e.ts)}</td><td><span class="tag ${e.type==='swap'?'sw':'new'}">${e.type==='swap'?'교대':'대근'}</span></td><td>${logText(e,G)}${lost?' <span class="tag out">근무를 찾을 수 없음</span>':ok?'':' <span class="tag out">뒤에 다른 변경 있음</span>'}</td><td style="text-align:right;white-space:nowrap"><button class="btn sm" onclick="shareLog(${e.id})">📋 문구</button> ${canEdit()?`<button class="btn sm danger" onclick="cancelLog(${e.id})">↶ 취소</button>`:''}</td></tr>`}).join('');
+  return `<tr><td>${tsFmt(e.ts)}</td><td><span class="tag ${e.type==='swap'?'sw':'new'}">${e.type==='swap'?'교대':'대근'}</span></td><td>${logText(e,G)}${lost?` <span class="tag out">${goneNight(e,G)?'2/1부터 야간 순번이 없어져 사라진 근무 — 취소하고 다시 정하세요':'근무를 찾을 수 없음'}</span>`:ok?'':' <span class="tag out">뒤에 다른 변경 있음</span>'}</td><td style="text-align:right;white-space:nowrap"><button class="btn sm" onclick="shareLog(${e.id})">📋 문구</button> ${canEdit()?`<button class="btn sm danger" onclick="cancelLog(${e.id})">↶ 취소</button>`:''}</td></tr>`}).join('');
  return `<div class="card"><table class="t"><tr><th style="width:110px">기록 시각</th><th style="width:70px">구분</th><th>내용 (현재 날짜 기준)</th><th style="width:150px"></th></tr>${rows}</table>
  <p class="hint">교대는 <b>사람끼리 바꾼 차례</b>를 따라가요. 휴일·훈련으로 순번이 밀리면 교대도 그 사람 차례와 함께 다른 날짜로 옮겨지고, 위 날짜도 바뀐 날짜로 보여요.<br>같은 근무에 교대가 여러 번 있으면 <b>나중 것부터</b> 취소해야 해요. 종이표에서 옮겨온 11월 기록은 근무표에서 체크한 뒤 [마지막 변경 삭제]로 지울 수 있어요.</p></div>`;
 }
@@ -656,13 +668,13 @@ async function setHoliday(d,nm){if(!await holCheck(d))return;if(mutate(()=>{S.ho
 async function toggleHoliday(d){
  if(has(S.holidays,d)){if(!await ask(fmt(d)+' 휴일을 해제할까요?'))return;if(!await holCheck(d))return;if(mutate(()=>{delete S.holidays[d]}))toast(fmt(d)+' 휴일 해제 — 근무 자동 재배정');return}
  if(d<S.anchor.date){await holCheck(d);return}
- const w=dow(d);const nm=await askText(fmt(d)+(w===0||w===6?' (주말) — 휴일 이름만 표시해요.':' 을(를) 휴일로 지정해요.\n평일 순번에서 빠지고 주말 주간·야간으로 바뀌어요.')+'\n\n휴일 이름 (비워도 됨)','');if(nm===null)return;setHoliday(d,nm.trim());
+ const w=dow(d);const nm=await askText(fmt(d)+(w===0||w===6?' (주말) — 휴일 이름만 표시해요.':' 을(를) 휴일로 지정해요.\n평일 순번에서 빠지고 '+(isOne(d)?'주말 근무 순번으로 바뀌어요. 한 사람이 주·야를 모두 서요.':'주말 주간·야간으로 바뀌어요.'))+'\n\n휴일 이름 (비워도 됨)','');if(nm===null)return;setHoliday(d,nm.trim());
 }
 async function addHol(){const d=$('#h_d').value;if(!d)return note('날짜를 선택하세요');if(has(S.holidays,d))return note('이미 휴일입니다');setHoliday(d,$('#h_n').value.trim())}
 let holYear=null;
 function pageHol(){const all=Object.keys(S.holidays).sort();const years=[...new Set(all.map(d=>d.slice(0,4)))];const y=holYear&&years.includes(holYear)?holYear:(years.includes(month.slice(0,4))?month.slice(0,4):years[0]);const ks=all.filter(d=>d.startsWith(y));
  const wk=ks.filter(d=>{const w=dow(d);return w>0&&w<6}).length;
- return `<div class="card"><h3>휴일 추가</h3><p class="desc">그날은 평일 순번에서 빠지고 주말 주간·야간 순번으로 근무해요. 2030년까지 법정 공휴일·대체공휴일은 미리 넣어뒀어요. 재량휴무·선거일 등은 여기서 추가하세요.</p>
+ return `<div class="card"><h3>휴일 추가</h3><p class="desc">그날은 평일 순번에서 빠지고 주말 순번으로 근무해요. 2030년까지 법정 공휴일·대체공휴일은 미리 넣어뒀어요. 재량휴무·선거일 등은 여기서 추가하세요.</p>
  <div class="fr"><label>날짜</label><input type="date" id="h_d"><label>이름</label><input id="h_n" placeholder="예: 재량휴무" size="12"><button class="btn pri" onclick="addHol()">휴일 추가</button><button class="btn" onclick="setMode('hol')">달력에서 클릭으로 지정</button></div></div>
  <div class="card"><div class="fr" style="margin-top:0"><h3 style="margin:0">휴일 목록</h3><span style="flex:1"></span><div class="seg">${years.map(x=>`<button class="${x===y?'on':''}" onclick="holYear='${x}';render()">${x}</button>`).join('')}</div></div>
  <p class="desc">${y}년 ${ks.length}일 · 평일에 걸린 날 ${wk}일</p>
@@ -670,17 +682,18 @@ function pageHol(){const all=Object.keys(S.holidays).sort();const years=[...new 
  <p class="hint">공휴일은 인사혁신처 「관공서의 공휴일에 관한 규정」(2026년 노동절·제헌절 추가)과 한국천문연구원 월력 기준으로 넣었어요. 선거일처럼 나중에 정해지는 날은 발표되면 직접 추가해 주세요.</p></div>`;
 }
 /* ---------- 순번 관리 ---------- */
-function mvRot(t,i,k){const L=S.rot[t],j=i+k;if(j<0||j>=L.length)return;mutate(()=>{[L[i],L[j]]=[L[j],L[i]]})}
+function mvRot(t,i,k){const L=S.rot[t];let j=i+k;while(j>=0&&j<L.length&&awayAll(L[j],month))j+=k;if(j<0||j>=L.length)return;mutate(()=>{[L[i],L[j]]=[L[j],L[i]]})}
 async function rmRot(t,i){const L=S.rot[t],n=L[i];
- if(!await ask(`${n}을(를) ${TN[t]} 순번에서 뺄까요?\n(파견·교육처럼 잠깐 빠지는 경우엔 [인원·공제·파견]에서 기간을 넣는 게 좋아요)`))return;
+ if(!await ask(`${n}을(를) ${t==='d'?'주말 근무':TN[t]} 순번에서 뺄까요?\n(파견·교육처럼 잠깐 빠지는 경우엔 [인원·공제·파견]에서 기간을 넣는 게 좋아요)`))return;
  mutate(()=>{if(S.anchor[t]===n)S.anchor[t]=L.length>1?L[(i+1)%L.length]:'';L.splice(i,1)})}
 function addRot(t){const n=$('#add_'+t).value;if(!n)return;mutate(()=>{S.rot[t].push(n);if(!S.anchor[t])S.anchor[t]=n})}
 function setAnchor(t,n){mutate(()=>{S.anchor[t]=n})}
 function pageRot(){
- let h=`<div class="grid3">`;
- for(const t of ['wd','d','n']){const L=S.rot[t];const others=Object.keys(S.people).filter(n=>!L.includes(n));
-  h+=`<div class="card"><h3>${TL[t]}</h3><p class="desc">${L.length}명 · <span class="nx">다음</span> = ${fmt(S.anchor.date)}부터 가장 먼저 돌아오는 사람</p>`;
-  L.forEach((n,i)=>{h+=`<div class="ri"><span class="no">${i+1}</span><span class="${nameCls(n)}">${esc(n)}</span>${S.anchor[t]===n?'<span class="nx">다음</span>':''}<span class="btns"><button title="위로" onclick="mvRot('${t}',${i},-1)">↑</button><button title="아래로" onclick="mvRot('${t}',${i},1)">↓</button><button title="이 순번에서 빼기" onclick="rmRot('${t}',${i})">✕</button></span></div>`});
+ const ts=rotTs();let h=`<div class="${ts.length===3?'grid3':'grid2'}">`;const until=fmt(addD(ONE_FROM,-1));
+ for(const t of ts){const L=S.rot[t];const others=Object.keys(S.people).filter(n=>!L.includes(n));
+  h+=`<div class="card"><h3>${t==='d'?TL1:TL[t]}</h3>${t==='wd'||ts.length<3?'':`<p class="desc" style="margin-bottom:2px"><b>${t==='d'?`${until}까지는 주간만, ${fmt(ONE_FROM)}부터 한 사람이 주·야 모두`:`${until}까지만 써요. ${fmt(ONE_FROM)}부터 없어져요`}</b></p>`}<p class="desc">${L.filter(n=>!awayAll(n,month)).length}명 · <span class="nx">다음</span> = ${fmt(S.anchor.date)}부터 가장 먼저 돌아오는 사람</p>`;
+  let no=0;L.forEach((n,i)=>{if(awayAll(n,month))return;h+=`<div class="ri"><span class="no">${++no}</span><span class="${nameCls(n)}">${esc(n)}</span>${S.anchor[t]===n?'<span class="nx">다음</span>':''}<span class="btns"><button title="위로" onclick="mvRot('${t}',${i},-1)">↑</button><button title="아래로" onclick="mvRot('${t}',${i},1)">↓</button><button title="이 순번에서 빼기" onclick="rmRot('${t}',${i})">✕</button></span></div>`});
+  const aw=L.filter(n=>awayAll(n,month));if(aw.length)h+=`<p class="hint">${+month.slice(5)}월 공제·제외로 빠짐: ${aw.map(esc).join(', ')}<br>공제가 끝나면 원래 자리로 돌아와요.</p>`;
   h+=`<div class="fr"><select id="add_${t}">${others.map(n=>`<option>${esc(n)}</option>`).join('')}</select><button class="btn sm" onclick="addRot('${t}')" ${others.length?'':'disabled'}>맨 뒤에 추가</button></div>`;
   h+=`<div class="fr"><label>다음 근무자</label><select onchange="setAnchor('${t}',this.value)">${L.map(n=>`<option ${S.anchor[t]===n?'selected':''}>${esc(n)}</option>`).join('')}</select></div></div>`}
  return h+`</div><p class="hint">순번을 바꾸면 ${fmt(S.anchor.date)} 이후(확정 안 된 날짜) 근무가 자동으로 다시 계산돼요.</p>`;
@@ -742,38 +755,39 @@ function calcNb(){syncRows();const rows=nbRows.filter(r=>r.name.trim()||r.join);
  const free=(t,x)=>{let g=0;while((t==='wd'?isOff(x):!isOff(x))||taken.has(t+'|'+x)){x=addD(x,1);if(g++>400)break}taken.add(t+'|'+x);return x};
  nb=rows.map(r=>{const name=cleanName(r.name),kind=r.kind,base=KIND[kind].base(r.join);let wd=base,g=0;while(isOff(wd)&&g++<60)wd=addD(wd,1);
   let st=wd;while(dow(st)!==6)st=addD(st,1);const d0=addD(st,7),n0=addD(st,14);
-  const o={name,kind,join:r.join,base,wd:free('wd',wd),d:free('d',d0),n:free('n',n0)};o.moved=o.wd!==wd||o.d!==d0||o.n!==n0;return o});
+  const o={name,kind,join:r.join,base,wd:free('wd',wd),d:free('d',d0),n:free('n',n0)};o.moved=o.wd!==wd||o.d!==d0||o.n!==n0;if(isOne(o.n)){o.moved=o.wd!==wd||o.d!==d0;o.n=null}return o});
  render()}
 async function regNb(){const A=S.anchor.date;
- nb.forEach((o,i)=>{o.wd=$('#nb_wd'+i).value;o.d=$('#nb_d'+i).value;o.n=$('#nb_nn'+i).value});
+ nb.forEach((o,i)=>{o.wd=$('#nb_wd'+i).value;o.d=$('#nb_d'+i).value;o.n=o.n===null?null:$('#nb_nn'+i).value||''});
  const used=new Set();Object.values(S.people).forEach(p=>{if(p.start)for(const t in p.start)used.add(t+'|'+p.start[t])});
  for(const o of nb){
-  for(const[t,l]of[['wd','평일'],['d','주간'],['n','야간']]){const x=o[t];
+  for(const[t,l]of[['wd','평일'],['d','주말'],['n','야간']]){const x=o[t];if(t==='n'&&x===null)continue;
+   if(t==='n'&&isOne(x))return note(`${fmt(ONE_FROM)}부터는 야간 순번이 없어요. ${o.name} 야간 투입일을 그 전 날짜로 넣어주세요.`);
    if(!x||x<A)return note(`${o.name} ${l} 투입일은 ${fmt(A)} 이후여야 해요 (이전은 확정된 날짜)`);
    if(t==='wd'?isOff(x):!isOff(x))return note(`${o.name} ${l} 투입일(${fmt(x)})이 ${t==='wd'?'주말/휴일이에요':'평일이에요 — 주말/휴일이어야 해요'}`);
    if(used.has(t+'|'+x))return note(`${fmt(x)} ${l}에 첫 투입하는 사람이 겹쳐요. 날짜를 하나 바꿔주세요.`);used.add(t+'|'+x)}}
- if(!await ask(`${nb.length}명을 등록할까요?\n\n`+nb.map(o=>`${o.name} (${KIND[o.kind].lab}) — 평일 ${fmt(o.wd)} · 주간 ${fmt(o.d)} · 야간 ${fmt(o.n)}`).join('\n')))return;
+ if(!await ask(`${nb.length}명을 등록할까요?\n\n`+nb.map(o=>`${o.name} (${KIND[o.kind].lab}) — 평일 ${fmt(o.wd)} · ${isOne(o.d)?'주말(주·야)':'주간'} ${fmt(o.d)}${o.n?` · 야간 ${fmt(o.n)}`:''}`).join('\n')))return;
  const list=nb.map(o=>o.name);
  if(mutate(()=>{
-  nb.forEach(o=>{S.people[o.name]={periods:[],join:o.join,kind:o.kind,start:{wd:o.wd,d:o.d,n:o.n},out:null}});
-  for(const t of ['wd','d','n'])[...nb].sort((x,y)=>x[t]<y[t]?-1:1).forEach(o=>{const x=o[t];const r=generate(x).res[x];const X=r&&r[t];const L=S.rot[t];const i=X?L.indexOf(X):-1;if(i<0)L.push(o.name);else L.splice(i,0,o.name);if(!S.anchor[t])S.anchor[t]=o.name});
+  nb.forEach(o=>{S.people[o.name]={periods:[],join:o.join,kind:o.kind,start:o.n?{wd:o.wd,d:o.d,n:o.n}:{wd:o.wd,d:o.d},out:null}});
+  for(const t of ['wd','d','n'])nb.filter(o=>o[t]).sort((x,y)=>x[t]<y[t]?-1:1).forEach(o=>{const x=o[t];const r=generate(x).res[x];const X=r&&r[t];const L=S.rot[t];const i=X?L.indexOf(X):-1;if(i<0)L.push(o.name);else L.splice(i,0,o.name);if(!S.anchor[t])S.anchor[t]=o.name});
  })){nb=null;nbRows=[{name:'',kind:'normal',join:''}];render();toast(list.join(', ')+' 등록 완료')}}
 function quickAdd(){const n=cleanName($('#qa_n').value);if(!n)return;if(S.people[n])return note('이미 있는 이름입니다');
- if(mutate(()=>{S.people[n]={periods:[],join:null,start:null,out:null};['wd','d','n'].forEach(t=>{S.rot[t].push(n);if(!S.anchor[t])S.anchor[t]=n})}))toast(n+' 세 순번 맨 뒤에 추가')}
+ if(mutate(()=>{S.people[n]={periods:[],join:null,start:null,out:null};rotTs().forEach(t=>{S.rot[t].push(n);if(!S.anchor[t])S.anchor[t]=n})}))toast(n+' 모든 순번 맨 뒤에 추가')}
 function pageNew(){
  const opt=k=>Object.entries(KIND).map(([v,o])=>`<option value="${v}" ${k===v?'selected':''}>${o.lab} (${o.rule})</option>`).join('');
- let h=`<div class="card"><h3>전입자 등록 <span class="tag ok">여러 명 한 번에</span></h3><p class="desc">투입 기준일(일반 전입자: 전입 14일 후 · 초임하사: 전입 3개월 후)부터 가장 빠른 평일 → 2주차 토요일 주간 → 3번째 주말 야간 순서로 투입돼요.</p>
+ let h=`<div class="card"><h3>전입자 등록 <span class="tag ok">여러 명 한 번에</span></h3><p class="desc">투입 기준일(일반 전입자: 전입 14일 후 · 초임하사: 전입 3개월 후)부터 가장 빠른 평일 → 2주차 토요일 순서로 투입돼요. 야간 순번이 있는 ${fmt(addD(ONE_FROM,-1))}까지만 3번째 주말 야간이 더 들어가요.</p>
  <table class="t"><tr><th style="width:44px">#</th><th>이름</th><th>구분</th><th>전입일</th><th style="width:60px"></th></tr>`;
  nbRows.forEach((r,i)=>{h+=`<tr><td style="color:var(--faint)">${i+1}</td><td><input id="nr_n${i}" value="${esc(r.name)}" placeholder="이름" size="10"></td><td><select id="nr_k${i}">${opt(r.kind)}</select></td><td><input type="date" id="nr_j${i}" value="${r.join}"></td><td><button class="btn sm danger" onclick="delRow(${i})" title="이 줄 삭제">✕</button></td></tr>`});
  h+=`</table><div class="fr"><button class="btn" onclick="addRow()">＋ 인원 추가</button><button class="btn pri" onclick="calcNb()">투입일 계산</button><span class="hint" style="margin:0">새 줄은 위 줄의 구분·전입일이 자동으로 채워져요</span></div>`;
- if(nb){h+=`<table class="t" style="margin-top:14px"><tr><th>이름</th><th>구분 · 기준일</th><th>평일</th><th>주말 주간 (2주차 토)</th><th>주말 야간 (3번째 주말)</th></tr>`;
+ if(nb){h+=`<table class="t" style="margin-top:14px"><tr><th>이름</th><th>구분 · 기준일</th><th>평일</th><th>주말 (2주차 토)</th>${nb.some(o=>o.n!==null)?'<th>주말 야간 (3번째 주말)</th>':''}</tr>`;
   nb.forEach((o,i)=>{h+=`<tr><td><b>${esc(o.name)}</b>${o.moved?' <span class="tag sw" title="같은 날 첫 투입이 겹쳐 다음 날로 밀었어요">겹침 조정</span>':''}</td><td>${KIND[o.kind].lab}<br><span style="color:var(--sub);font-size:12.5px">전입 ${fmt(o.join)} → 기준 ${fmt(o.base)}</span></td>
    <td><input type="date" id="nb_wd${i}" value="${o.wd}"><div style="font-size:12.5px;color:var(--sub)">${fmt(o.wd)}</div></td>
    <td><input type="date" id="nb_d${i}" value="${o.d}"><div style="font-size:12.5px;color:var(--sub)">${fmt(o.d)}</div></td>
-   <td><input type="date" id="nb_nn${i}" value="${o.n}"><div style="font-size:12.5px;color:var(--sub)">${fmt(o.n)}</div></td></tr>`});
+   ${nb.some(q=>q.n!==null)?(o.n===null?'<td style="color:var(--faint)">없음</td>':`<td><input type="date" id="nb_nn${i}" value="${o.n}"><div style="font-size:12.5px;color:var(--sub)">${o.n?fmt(o.n):''}</div></td>`):''}</tr>`});
   h+=`</table><p class="hint">※ 주차는 <b>첫 평일 투입 주의 토요일을 1주차</b>로 세었어요.<br>※ 여러 명이 같은 날 첫 투입이 되면 한 명은 <b>다음 같은 종류 근무일로 하루씩 밀어요</b> (평일→다음 평일, 주말→다음 주말·휴일). <span class="tag sw">겹침 조정</span> 표시된 사람은 날짜를 확인해 주세요.<br>※ 등록하면 각 투입일에 원래 서야 할 사람 <b>바로 앞자리</b>로 들어가고, 그 사람은 다음 차례로 밀려요.</p>
   <div class="fr"><button class="btn pri" onclick="regNb()">${nb.length}명 일괄 등록</button><button class="btn" onclick="nb=null;render()">다시 입력</button></div>`}
- h+=`</div><div class="card"><h3>규칙 없이 바로 추가</h3><p class="desc">전입 규칙이 필요 없는 경우에만 사용하세요. 파견 복귀는 [인원·공제·파견]의 기간으로 처리해요.</p><div class="fr"><label>이름</label><input id="qa_n" size="8"><button class="btn" onclick="quickAdd()">세 순번 맨 뒤에 추가</button></div></div>`;
+ h+=`</div><div class="card"><h3>규칙 없이 바로 추가</h3><p class="desc">전입 규칙이 필요 없는 경우에만 사용하세요. 파견 복귀는 [인원·공제·파견]의 기간으로 처리해요.</p><div class="fr"><label>이름</label><input id="qa_n" size="8"><button class="btn" onclick="quickAdd()">모든 순번 맨 뒤에 추가</button></div></div>`;
  return h;
 }
 /* ---------- 월 마감 ---------- */
@@ -803,16 +817,17 @@ function pageClose(){const end=monthDays(month).pop();
 /* ---------- 통계·경고 ---------- */
 function monthWarn(){
  const days=monthDays(month),ext=[addD(days[0],-1),...days,addD(days[days.length-1],1)],C=chainsFor(ext);
- const per=d=>{const o=C[d];if(!o)return[];return['wd','d','n'].filter(t=>o[t]).map(t=>({d,t,n:o[t][o[t].length-1]}))};
+ const per=(d,all)=>{const o=C[d];if(!o)return[];return(all?['wd','d','n'].filter(t=>o[t]):dutyTs(d,o)).map(t=>({d,t,n:o[t][o[t].length-1]}))};
  const cnt={},W=[];
- days.forEach(d=>per(d).forEach(x=>{(cnt[x.n]=cnt[x.n]||{wd:0,d:0,n:0})[x.t]++}));
+ days.forEach(d=>per(d,1).forEach(x=>{(cnt[x.n]=cnt[x.n]||{wd:0,d:0,n:0})[x.t]++}));
  [addD(days[0],-1),...days].forEach(d=>{const a=per(d),b=per(addD(d,1));
   const dd=a.find(x=>x.t==='d'),nn=a.find(x=>x.t==='n');
   if(days.includes(d)&&dd&&nn&&dd.n===nn.n)W.push(`${fmt(d)} ${dd.n}: 같은 날 주간·야간 연속`);
-  a.forEach(x=>b.forEach(y=>{if(x.n===y.n&&x.n!=='(없음)')W.push(`${fmt(d)} → ${fmt(y.d)} ${x.n}: 이틀 연속 근무 (${TN[x.t]}→${TN[y.t]})`)}))});
- days.forEach(d=>per(d).forEach(x=>{if(x.n==='(없음)'){W.push(`${fmt(d)} ${TN[x.t]}: 근무자 없음`);return}const p=S.people[x.n];if(!p)return;const q=inPeriod(p,d);
+  a.forEach(x=>b.forEach(y=>{if(x.n===y.n&&x.n!=='(없음)')W.push(`${fmt(d)} → ${fmt(y.d)} ${x.n}: 이틀 연속 근무 (${tn(d,x.t)}→${tn(y.d,y.t)})`)}))});
+ days.forEach(d=>per(d).forEach(x=>{if(x.n==='(없음)'){W.push(`${fmt(d)} ${tn(d,x.t)}: 근무자 없음`);return}const p=S.people[x.n];if(!p)return;const q=inPeriod(p,d);
   if(q)W.push(`${fmt(d)} ${x.n}: 공제·파견 기간(${q.reason||'사유 없음'})인데 근무 배정`);
   if(p.out&&d>=p.out)W.push(`${fmt(d)} ${x.n}: 제외된 인원이 근무 배정`)}));
+ const LG=genFull();S.log.filter(e=>goneNight(e,LG)).forEach(e=>W.push(`교대 확인: ${logPlain(e)} — 2/1부터 야간 순번이 없어져 한쪽 근무가 사라졌어요. [교대 이력]에서 취소하고 다시 정하세요`));
  return{cnt,W:[...new Set(W)]};
 }
 function warnCount(){try{return monthWarn().W.length}catch(e){return 0}}
@@ -825,7 +840,7 @@ function rangeStats(fm,tm){const days=[];for(let d=fm+'-01';d.slice(0,7)<=tm;d=a
 function setStatRange(){const f=$('#st_f').value,t=$('#st_t').value;if(!f||!t)return note('시작 월과 끝 월을 골라주세요');if(t<f)return note('끝 월이 시작 월보다 빨라요');statRange=[f,t];render()}
 function pageStat(){const{cnt,W}=monthWarn();
  const order=[...new Set([...S.rot.wd,...S.rot.d,...S.rot.n,...Object.keys(cnt)])];
- let h=`<div class="grid2"><div class="card"><h3>${+month.slice(5)}월 1인당 근무 횟수</h3><p class="desc">교대·대근 반영 기준</p><table class="t"><tr><th>이름</th><th>평일</th><th>주간</th><th>야간</th><th>합계</th></tr>`;
+ let h=`<div class="grid2"><div class="card"><h3>${+month.slice(5)}월 1인당 근무 횟수</h3><p class="desc">교대·대근 반영 기준${month+'-01'>=ONE_FROM?' · 주말 하루는 주간 1, 야간 1로 세요':''}</p><table class="t"><tr><th>이름</th><th>평일</th><th>주간</th><th>야간</th><th>합계</th></tr>`;
  order.forEach(n=>{const c=cnt[n]||{wd:0,d:0,n:0};h+=`<tr><td class="${nameCls(n)}">${esc(n)}</td><td>${c.wd}</td><td>${c.d}</td><td>${c.n}</td><td><b>${c.wd+c.d+c.n}</b></td></tr>`});
  h+=`</table></div><div class="card"><h3>확인 필요 <span class="tag ${W.length?'out':'ok'}">${W.length}건</span></h3><p class="desc">교대로 생길 수 있어서 자동으로 막지 않고 알려만 줘요.</p>${W.length?`<ul class="warn">${W.map(w=>`<li>${esc(w)}</li>`).join('')}</ul>`:'<div class="empty-st">이상 없음 ✅</div>'}</div></div>`;
  // 누적
@@ -841,7 +856,7 @@ function pageStat(){const{cnt,W}=monthWarn();
  names.sort((a,b)=>tot(b)-tot(a)).forEach(n=>{const c=R.cnt[n]||{wd:0,d:0,n:0},t=tot(n),df=t-avg;const col=df>=1.5?'var(--red)':df<=-1.5?'var(--accent)':'var(--sub)';
   h+=`<tr><td class="${nameCls(n)}">${esc(n)}</td><td>${c.wd}</td><td>${c.d}</td><td>${c.n}</td><td><b>${t}</b></td><td style="color:${col};font-weight:700">${act.length?(df>0?'+':'')+df.toFixed(1):'-'}</td></tr>`});
  h+=`<tr><td style="color:var(--sub)">평균</td><td style="color:var(--sub)">${avgT('wd').toFixed(1)}</td><td style="color:var(--sub)">${avgT('d').toFixed(1)}</td><td style="color:var(--sub)">${avgT('n').toFixed(1)}</td><td style="color:var(--sub)"><b>${avg.toFixed(1)}</b></td><td></td></tr></table>
-  <p class="hint">공제·파견·전입 시기에 따라 차이가 날 수 있어요. 미래 달을 넣으면 지금 순번 기준 예상 횟수로 계산돼요.</p></div>`;
+  <p class="hint">공제·파견·전입 시기에 따라 차이가 날 수 있어요. 미래 달을 넣으면 지금 순번 기준 예상 횟수로 계산돼요. 2027년 2월부터 주말 하루를 서면 주간 1, 야간 1로 세요.</p></div>`;
  return h;
 }
 /* ---------- 설정·백업 ---------- */
@@ -882,7 +897,7 @@ function hwpHTML(){
    const parts=['wd','d','n'].filter(t=>o[t]).map(t=>{const ch=o[t],lab=t==='d'?'주:':t==='n'?'야:':'';return lab+esc(ch[0])+ch.slice(1).map(x=>`<br><span style="color:#2A56C6">-&gt;${esc(x)}</span>`).join('')});
    return `<td style="${cellCss(bg)}height:70px">${parts.join('<br>')}</td>`}).join('')+'</tr>';
  }
- const rl=['wd','d','n'].map(t=>`<span style="color:#C0392B">{${S.rot[t].length}명}</span>${TL[t]} : ${S.rot[t].map(nm).join(', ')}`).join('<br>------------------------------------------------<br>');
+ const rl=rotView(month).map(({lab,L})=>`<span style="color:#C0392B">{${L.length}명}</span>${lab} : ${L.map(nm).join(', ')}`).join('<br>------------------------------------------------<br>');
  h+=`<tr><td colspan="7" style="${B}${F}text-align:center;font-size:10pt;padding:6px">${rl}</td></tr>`;
  h+=`<tr><td colspan="7" style="${B}${F}color:#2A56C6;font-size:11pt;padding:6px">${esc(notesFor(month)).replace(/\n/g,'<br>')}</td></tr>`;
  return h+'</table>';
@@ -931,8 +946,8 @@ function pageMe(){const names=Object.keys(S.people).sort((a,b)=>a.localeCompare(
  let h=`<div class="card"><h3>내 이름</h3><div class="fr"><select id="me_sel" onchange="setMe(this.value)" style="min-width:160px;font-size:16px"><option value="">(선택하세요)</option>${names.map(n=>`<option ${me===n?'selected':''}>${esc(n)}</option>`).join('')}</select><span class="hint" style="margin:0">${ONLINE?'이 기기에만 저장돼요':'근무표에 내 근무가 주황 테두리로 표시돼요'}</span></div></div>`;
  if(!me)return h;
  const days=[];for(let i=0;i<120;i++)days.push(addD(TODAY,i));const C=chainsFor(days);const list=[];
- days.forEach(d=>{const o=C[d];if(!o)return;['wd','d','n'].forEach(t=>{if(!o[t])return;const ch=o[t];if(ch[ch.length-1]===me)list.push({d,t,sw:ch.length>1?ch[0]:null})})});
- h+=`<div class="card"><h3>앞으로 120일 · ${list.length}번</h3>${list.length?list.map(x=>{const dd=Math.round((pd(x.d)-pd(TODAY))/864e5);return `<div class="meRow"><span class="dd${dd===0?' t':''}">${dd===0?'오늘':'D-'+dd}</span><b style="font-size:16px">${fmt(x.d)}</b><span class="tag ${x.t==='wd'?'ok':x.t==='d'?'new':'sw'}">${TN[x.t]}</span>${x.sw?`<span class="hint" style="margin:0">${esc(x.sw)} 대신 (교대)</span>`:''}${has(S.holidays,x.d)&&S.holidays[x.d]?`<span class="hint" style="margin:0;color:var(--red)">${esc(S.holidays[x.d])}</span>`:''}</div>`}).join(''):'<div class="empty-st">예정된 근무가 없어요</div>'}</div>`;
+ days.forEach(d=>{const o=C[d];if(!o)return;dutyTs(d,o).forEach(t=>{const ch=o[t];if(ch[ch.length-1]===me)list.push({d,t,sw:ch.length>1?ch[0]:null})})});
+ h+=`<div class="card"><h3>앞으로 120일 · ${list.length}번</h3>${list.length?list.map(x=>{const dd=Math.round((pd(x.d)-pd(TODAY))/864e5);return `<div class="meRow"><span class="dd${dd===0?' t':''}">${dd===0?'오늘':'D-'+dd}</span><b style="font-size:16px">${fmt(x.d)}</b><span class="tag ${x.t==='wd'?'ok':x.t==='d'?'new':'sw'}">${tn(x.d,x.t)}</span>${x.sw?`<span class="hint" style="margin:0">${esc(x.sw)} 대신 (교대)</span>`:''}${has(S.holidays,x.d)&&S.holidays[x.d]?`<span class="hint" style="margin:0;color:var(--red)">${esc(S.holidays[x.d])}</span>`:''}</div>`}).join(''):'<div class="empty-st">예정된 근무가 없어요</div>'}</div>`;
  if(ONLINE)h+=gcalCard(me,list);
  if(ONLINE)h+=`<div class="card"><h3>이 기기</h3><p class="desc">부대번호를 기억하고 있어요. 공용 휴대폰이면 지워주세요.</p><button class="btn danger" onclick="forgetDevice()">이 기기에서 부대번호 지우기</button></div>`;
  return h}
@@ -1009,7 +1024,7 @@ const GCAL_CID='85152847319-pghjro02hjkg79rok5b7r97hsvmnivct.apps.googleusercont
 const GCAL_SCOPE='https://www.googleapis.com/auth/calendar.events';
 const GAPI='https://www.googleapis.com/calendar/v3/calendars/primary/events';
 let gTok=null,gTokExp=0,gBusy=false;
-function gcalWant(me,list){return list.map(x=>({key:x.d+'|'+x.t,date:x.d,summary:'당직부관 '+(x.t==='wd'?'평일':x.t==='d'?'주말 주간':'주말 야간'),desc:(x.sw?x.sw+' 대신 (교대)\n':'')+'당직 근무표에서 자동 등록'}))}
+function gcalWant(me,list){return list.map(x=>({key:x.d+'|'+x.t,date:x.d,summary:'당직부관 '+(x.t==='wd'?'평일':isOne(x.d)?'주말 주·야':x.t==='d'?'주말 주간':'주말 야간'),desc:(x.sw?x.sw+' 대신 (교대)\n':'')+'당직 근무표에서 자동 등록'}))}
 function gcalSig(me,list){return me+'#'+gcalWant(me,list).map(w=>w.key+'/'+w.summary+'/'+w.desc).join(',')}
 function gcalCard(me,list){
  const last=lsGet('dutyGcal_sig'),lastAt=lsGet('dutyGcal_at');const sig=gcalSig(me,list);
@@ -1049,7 +1064,7 @@ async function gRun(fn,action){if(gBusy)return;if(!gTokOk()){gLogin(action);retu
  try{await fn()}catch(e){if(!gTok){lsSet('dutyGcal_pending',action);gBusy=false;gLogin(action);return}await note('구글 캘린더 작업을 못 했어요.\n'+e.message)}finally{gBusy=false;render()}}
 function gcalApply(){const me=ME();if(!me)return;
  const days=[];for(let i=0;i<120;i++)days.push(addD(TODAY,i));const C=chainsFor(days);const list=[];
- days.forEach(d=>{const o=C[d];if(!o)return;['wd','d','n'].forEach(t=>{if(!o[t])return;const ch=o[t];if(ch[ch.length-1]===me)list.push({d,t,sw:ch.length>1?ch[0]:null})})});
+ days.forEach(d=>{const o=C[d];if(!o)return;dutyTs(d,o).forEach(t=>{const ch=o[t];if(ch[ch.length-1]===me)list.push({d,t,sw:ch.length>1?ch[0]:null})})});
  const want=gcalWant(me,list);
  return gRun(async()=>{const have=await gExisting();const W=new Map(want.map(w=>[w.key+'/'+w.summary+'/'+w.desc,w]));const keep=new Set();let del=0,add=0;
   for(const e of have){const k=((e.extendedProperties||{}).private||{}).dkey+'/'+e.summary+'/'+(e.description||'');if(W.has(k)&&!keep.has(k))keep.add(k);else{await gReq('DELETE',`${GAPI}/${encodeURIComponent(e.id)}`);del++}}
